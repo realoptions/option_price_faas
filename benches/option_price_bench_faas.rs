@@ -252,6 +252,38 @@ fn bench_option_price_heston_u_1024(b: &mut Bencher) {
 }
 
 #[bench]
+fn bench_option_price_cgmyse_u_256(b: &mut Bencher) {
+    b.iter(|| {
+        let strikes = vec![50.0];
+        let t = 1.0;
+        let rate = 0.03;
+        let asset = 50.0;
+        let parameters = constraints::CGMYSEParameters {
+            sigma: 0.3,
+            c: 0.3,
+            g: 5.0,
+            m: 5.0,
+            y: 0.6,
+            speed: 0.3,
+            v0: 0.9,
+            eta_v: 0.1,
+        };
+        let results = pricing_maps::get_option_results_as_json(
+            constants::CALL_PRICE,
+            false,
+            &constraints::CFParameters::CGMYSE(parameters),
+            10.0,
+            256,
+            asset,
+            t,
+            rate,
+            &strikes,
+        )
+        .unwrap();
+        results
+    });
+}
+#[bench]
 fn bench_option_price_cgmy_u_128(b: &mut Bencher) {
     b.iter(|| {
         let strikes = vec![50.0];

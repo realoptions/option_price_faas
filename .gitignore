@@ -30,3 +30,4 @@ nohup.out
 mact.log
 *.lock.hcl
 .transcripts
+.Rproj.user

@@ -137,6 +137,37 @@ fn get_heston_cf(
 pub(crate) fn get_max_strike(asset: f64, option_scale: f64, vol: f64) -> f64 {
     (option_scale * vol).exp() * asset
 }
+
+///Results are non-finite (nan or infinity) when the parameters make the truncated
+///inversion range overflow, for example a CGMY y that is too close to two.
+///Serializing those values would silently return nulls to the client.
+fn check_risk_metric(
+    result: cf_dist_utils::RiskMetric,
+) -> Result<cf_dist_utils::RiskMetric, ParameterError> {
+    if !result.value_at_risk.is_finite() || !result.expected_shortfall.is_finite() {
+        return Err(ParameterError::new(&ErrorType::NumericalError(
+            "the risk measures could not be computed for the given parameters".to_string(),
+        )));
+    }
+    Ok(result)
+}
+
+fn ensure_finite(values: Vec<GraphElement>) -> Result<Vec<GraphElement>, ParameterError> {
+    let bad = values.iter().any(|element| {
+        !element.value.is_finite()
+            || element
+                .iv
+                .map(|implied_vol| !implied_vol.is_finite())
+                .unwrap_or(false)
+    });
+    if bad {
+        return Err(ParameterError::new(&ErrorType::NumericalError(
+            "the characteristic function could not be inverted for the given parameters"
+                .to_string(),
+        )));
+    }
+    Ok(values)
+}
 pub fn get_option_results_as_json(
     fn_choice: i32,
     include_iv: bool,
@@ -148,7 +179,7 @@ pub fn get_option_results_as_json(
     rate: f64,
     strikes: &[f64],
 ) -> Result<Vec<GraphElement>, ParameterError> {
-    match cf_parameters {
+    let results = match cf_parameters {
         CFParameters::CGMY(cf_params) => {
             let (cf_inst, vol) = get_cgmy_cf(cf_params, maturity, rate)?;
             let max_strike = get_max_strike(asset, option_scale, vol);
@@ -177,7 +208,8 @@ pub fn get_option_results_as_json(
                 fn_choice, include_iv, num_u, asset, rate, maturity, &strikes, max_strike, &cf_inst,
             )
         }
-    }
+    };
+    results.and_then(ensure_finite)
 }
 
 pub fn get_density_results_as_json(
@@ -187,7 +219,7 @@ pub fn get_density_results_as_json(
     maturity: f64,
     rate: f64,
 ) -> Result<Vec<GraphElement>, ParameterError> {
-    match cf_parameters {
+    let results = match cf_parameters {
         CFParameters::CGMY(cf_params) => {
             let (cf_inst, vol) = get_cgmy_cf(cf_params, maturity, rate)?;
             let x_max_density = vol * density_scale;
@@ -208,7 +240,8 @@ pub fn get_density_results_as_json(
             let x_max_density = vol * density_scale;
             get_density_results(num_u, x_max_density, &cf_inst)
         }
-    }
+    };
+    results.and_then(ensure_finite)
 }
 
 pub fn get_risk_measure_results_as_json(
@@ -224,25 +257,25 @@ pub fn get_risk_measure_results_as_json(
             let (cf_inst, vol) = get_cgmy_cf(cf_params, maturity, rate)?;
             let x_max_density = vol * density_scale;
             let result = get_risk_measure_results(num_u, x_max_density, quantile, &cf_inst)?;
-            Ok(result)
+            check_risk_metric(result)
         }
         CFParameters::CGMYSE(cf_params) => {
             let (cf_inst, vol) = get_cgmyse_cf(cf_params, maturity, rate)?;
             let x_max_density = vol * density_scale;
             let result = get_risk_measure_results(num_u, x_max_density, quantile, &cf_inst)?;
-            Ok(result)
+            check_risk_metric(result)
         }
         CFParameters::Merton(cf_params) => {
             let (cf_inst, vol) = get_merton_cf(cf_params, maturity, rate)?;
             let x_max_density = vol * density_scale;
             let result = get_risk_measure_results(num_u, x_max_density, quantile, &cf_inst)?;
-            Ok(result)
+            check_risk_metric(result)
         }
         CFParameters::Heston(cf_params) => {
             let (cf_inst, vol) = get_heston_cf(cf_params, maturity, rate)?;
             let x_max_density = vol * density_scale;
             let result = get_risk_measure_results(num_u, x_max_density, quantile, &cf_inst)?;
-            Ok(result)
+            check_risk_metric(result)
         }
     }
 }
@@ -824,6 +857,319 @@ mod tests {
         )
         .unwrap();
         assert_abs_diff_eq!(results.value_at_risk, 0.261503, epsilon = 0.00001);
+    }
+    fn mean_of_cf(cf: &impl Fn(&Complex<f64>) -> Complex<f64>, h: f64) -> f64 {
+        //the characteristic functions in this stack are moment generating functions: cf(u)=E[e^{ux}]
+        let plus = cf(&Complex::new(h, 0.0));
+        let minus = cf(&Complex::new(-h, 0.0));
+        ((plus - minus) / Complex::new(2.0 * h, 0.0)).re
+    }
+    fn cgmy_diffusion_clock() -> CFParameters {
+        //diffusion + CGMY jumps + CIR stochastic clock with leverage effect
+        CFParameters::CGMY(CGMYParameters {
+            sigma: 0.2,
+            c: 0.3,
+            g: 5.0,
+            m: 5.0,
+            y: 1.5,
+            speed: 0.3,
+            v0: 1.0,
+            eta_v: 0.1,
+            rho: -0.3,
+        })
+    }
+    #[test]
+    fn test_cgmy_diffusion_time_change_is_martingale() {
+        //E[S_T] = S_0 e^{rt} must hold when the asset has both a diffusion and
+        //CGMY jumps under the CIR time change (techdoc, model 3)
+        let parameters = cgmy_diffusion_clock();
+        let t = 1.2;
+        let rate = 0.1;
+        let mean = mean_of_log_return(&parameters, 4.0, 256, t, rate);
+        assert_abs_diff_eq!(mean, (rate * t).exp(), epsilon = 0.0001);
+    }
+    #[test]
+    fn test_cgmy_diffusion_time_change_clock_has_unit_mean() {
+        //the techdoc requires the long run expectation of the clock's instantaneous
+        //rate v_t to be one, so with v0=1 the expected time change E[tau_t]=t
+        let (c, g, m, y) = (0.3, 5.0, 5.0, 1.5);
+        let (sigma, v0, speed, eta_v, rho) = (0.2, 1.0, 0.3, 0.1, -0.3);
+        let (t, rate) = (1.2, 0.0);
+        let cf = cf_functions::cgmy::cgmy_time_change_cf(
+            t, rate, c, g, m, y, sigma, v0, speed, eta_v, rho,
+        );
+        //x_T = r t + tau_T (sigma_2 mu_cgmy - psi_l(sigma_2) - sigma_1^2/2), with sigma_2=1
+        let psi_sigma = cf_functions::cgmy::cgmy_log_cf(&Complex::new(1.0, 0.0), c, g, m, y);
+        let slope =
+            cf_functions::cgmy::cgmy_expectation(c, g, m, y) - psi_sigma.re - sigma * sigma * 0.5;
+        let expected_clock = (mean_of_cf(&cf, 0.0001) - rate * t) / slope;
+        assert_abs_diff_eq!(expected_clock, t, epsilon = 0.000001);
+    }
+    #[test]
+    fn test_cgmy_diffusion_time_change_put_call_parity() {
+        let strikes = vec![30.0, 40.0, 50.0, 60.0, 80.0];
+        let (t, rate, asset) = (0.9, 0.03, 50.0);
+        let calls = get_option_results_as_json(
+            CALL_PRICE,
+            false,
+            &cgmy_diffusion_clock(),
+            10.0,
+            256,
+            asset,
+            t,
+            rate,
+            &strikes,
+        )
+        .unwrap();
+        let puts = get_option_results_as_json(
+            PUT_PRICE,
+            false,
+            &cgmy_diffusion_clock(),
+            10.0,
+            256,
+            asset,
+            t,
+            rate,
+            &strikes,
+        )
+        .unwrap();
+        for (strike, call, put) in strikes
+            .iter()
+            .zip(calls.iter())
+            .zip(puts.iter())
+            .map(|((s, c), p)| (s, c, p))
+        {
+            assert_abs_diff_eq!(
+                call.value - put.value,
+                asset - strike * (-rate * t).exp(),
+                epsilon = 0.0001
+            );
+        }
+    }
+    fn cgmyse_clock(y: f64, eta_v: f64) -> CGMYSEParameters {
+        //self exciting CGMY: the shared (negative, g side) jumps move the log price down and
+        //the clock up.  y must stay below one so that the shared jumps are a subordinator.
+        CGMYSEParameters {
+            sigma: 0.9,
+            c: 0.3,
+            g: 5.0,
+            m: 5.0,
+            y,
+            speed: 0.3,
+            v0: 1.0,
+            eta_v,
+        }
+    }
+    #[test]
+    fn test_cgmyse_is_martingale() {
+        let parameters = cgmyse_clock(0.9, 0.1);
+        let (t, rate) = (1.2, 0.1);
+        let mean = mean_of_log_return(&CFParameters::CGMYSE(parameters), 4.0, 256, t, rate);
+        assert_abs_diff_eq!(mean, (rate * t).exp(), epsilon = 0.0001);
+    }
+    #[test]
+    fn test_cgmyse_clock_has_unit_mean() {
+        //As with the CIR clock, the long run expectation of the clock must be one, so E[tau_t]=t
+        //whether or not the clock responds to the asset's jumps.  This is the invariant that
+        //cf_functions applied the jump size twice and therefore missed.
+        let (c, g, m, y, sigma) = (0.3, 5.0, 5.0, 0.9, 0.9);
+        let (t, rate) = (1.2, 0.0);
+        let psi_sigma = cf_functions::cgmy::cgmy_log_cf(&Complex::new(sigma, 0.0), c, g, m, y);
+        let slope = sigma * cf_functions::cgmy::cgmy_expectation(c, g, m, y) - psi_sigma.re;
+        for eta_v in [0.0, 0.1, 0.3] {
+            let cf = cf_functions::cgmy::cgmyse_time_change_cf(
+                t, rate, c, g, m, y, sigma, 1.0, 0.3, eta_v, 4096,
+            );
+            let expected_clock = (mean_of_cf(&cf, 0.0001) - rate * t) / slope;
+            assert_abs_diff_eq!(expected_clock, t, epsilon = 0.0001);
+        }
+    }
+    #[test]
+    fn test_cgmyse_leverage_steepens_the_smile() {
+        //negative leverage: the clock jumps up when the asset jumps down, so downside gets
+        //fatter and upside thinner than the same model without the jump driven clock
+        let (asset, t, rate) = (50.0, 1.0, 0.05);
+        let prices = |eta_v: f64, indicator: i32, strikes: &[f64]| {
+            get_option_results_as_json(
+                indicator,
+                false,
+                &CFParameters::CGMYSE(cgmyse_clock(0.9, eta_v)),
+                10.0,
+                256,
+                asset,
+                t,
+                rate,
+                strikes,
+            )
+            .unwrap()
+        };
+        let otm_puts = [30.0, 35.0];
+        let otm_calls = [65.0, 70.0];
+        for index in 0..otm_puts.len() {
+            assert!(
+                prices(0.3, PUT_PRICE, &otm_puts)[index].value
+                    > prices(0.0, PUT_PRICE, &otm_puts)[index].value
+            );
+            assert!(
+                prices(0.3, CALL_PRICE, &otm_calls)[index].value
+                    < prices(0.0, CALL_PRICE, &otm_calls)[index].value
+            );
+        }
+    }
+    #[test]
+    fn test_cgmy_y_one_and_zero_are_the_limits() {
+        //Gamma(-y) has poles at y=0 and y=1; the y=1 pole cancels in the full cf while the
+        //y=0 limit is a difference of two gamma variables.  Both must agree with their neighbors
+        let strikes = vec![100.0];
+        let price = |y: f64| {
+            get_option_results_as_json(
+                CALL_PRICE,
+                false,
+                &CFParameters::CGMY(CGMYParameters {
+                    sigma: 0.2,
+                    c: 1.0,
+                    g: 5.0,
+                    m: 4.0,
+                    y,
+                    speed: 0.0,
+                    v0: 1.0,
+                    eta_v: 0.0,
+                    rho: 0.0,
+                }),
+                10.0,
+                256,
+                100.0,
+                1.0,
+                0.1,
+                &strikes,
+            )
+            .unwrap()[0]
+                .value
+        };
+        //tolerances well below materiality: a cf that degenerated to one (as the y=1 branch did
+        //before cf_functions 0.17) would return the black scholes price of the diffusion alone
+        println!("y=0 limit gap {}", (price(0.0) - price(1e-6)).abs());
+        println!("y=1 limit gap {}", (price(1.0) - price(1.0 + 1e-6)).abs());
+        println!(
+            "y=1 price {} vs y=0.9999 price {}",
+            price(1.0),
+            price(0.9999)
+        );
+        assert_abs_diff_eq!(price(0.0), price(1e-6), epsilon = 0.0001);
+        assert_abs_diff_eq!(price(1.0), price(1.0 + 1e-6), epsilon = 0.0001);
+        assert_abs_diff_eq!(price(1.0), price(0.9999), epsilon = 0.01);
+    }
+    #[test]
+    fn test_deterministic_clock_scales_business_time() {
+        //with neither mean reversion nor a diffusion in the clock, v_t is the constant v0 and the
+        //model must reduce to the untimed model run for v0*t of business time.  Before
+        //cf_functions 0.17 the constant clock ignored v0 entirely.
+        let price = |v0: f64, maturity: f64| {
+            get_option_results_as_json(
+                CALL_PRICE,
+                false,
+                &CFParameters::CGMY(CGMYParameters {
+                    sigma: 0.0,
+                    c: 1.0,
+                    g: 5.0,
+                    m: 5.0,
+                    y: 1.5,
+                    speed: 0.0,
+                    v0,
+                    eta_v: 0.0,
+                    rho: 0.0,
+                }),
+                10.0,
+                256,
+                100.0,
+                maturity,
+                0.0,
+                &[100.0],
+            )
+            .unwrap()[0]
+                .value
+        };
+        //half the business time at double the clock is the same model
+        assert_abs_diff_eq!(price(0.5, 2.0), price(1.0, 1.0), epsilon = 0.000001);
+        assert_abs_diff_eq!(price(1.5, 1.0 / 1.5), price(1.0, 1.0), epsilon = 0.000001);
+        //and a constant clock really does change the price
+        assert!(price(0.5, 1.0) < price(1.0, 1.0));
+    }
+    #[test]
+    fn test_cgmyse_y_at_or_above_one_is_rejected() {
+        //at y=1 the one sided exponent has a pole (NaN) and above one the shared jumps are not a
+        //subordinator, so the time change is not an increasing process
+        let strikes = vec![50.0];
+        for y in [1.0, 1.2] {
+            let result = get_option_results_as_json(
+                CALL_PRICE,
+                false,
+                &CFParameters::CGMYSE(cgmyse_clock(y, 0.1)),
+                10.0,
+                256,
+                50.0,
+                1.0,
+                0.05,
+                &strikes,
+            );
+            assert!(result.is_err());
+        }
+    }
+    fn mean_of_log_return(
+        parameters: &CFParameters,
+        density_scale: f64,
+        num_u: usize,
+        t: f64,
+        rate: f64,
+    ) -> f64 {
+        let values =
+            get_density_results_as_json(parameters, density_scale, num_u, t, rate).unwrap();
+        let num_x = values.len() as f64;
+        let x_max = values[values.len() - 1].at_point;
+        let dx = 2.0 * x_max / (num_x - 1.0);
+        values
+            .iter()
+            .map(
+                |GraphElement {
+                     at_point, value, ..
+                 }| value * at_point.exp() * dx,
+            )
+            .sum()
+    }
+    #[test]
+    fn test_cgmy_y_close_to_two_is_an_error_not_nan() {
+        //y must be strictly below two: the variance (and therefore the truncation
+        //range of the inversion) explodes as y approaches two
+        let strikes = vec![100.0];
+        for y in [1.9999, 2.0] {
+            let parameters = CFParameters::CGMY(CGMYParameters {
+                sigma: 0.0,
+                c: 1.0,
+                g: 5.0,
+                m: 5.0,
+                y,
+                speed: 0.0,
+                v0: 1.0,
+                eta_v: 0.0,
+                rho: 0.0,
+            });
+            let results = get_option_results_as_json(
+                CALL_PRICE,
+                false,
+                &parameters,
+                10.0,
+                256,
+                100.0,
+                1.0,
+                0.1,
+                &strikes,
+            );
+            assert!(results.is_err());
+            assert_eq!(
+                results.unwrap_err().to_string(),
+                "Numerical inversion failed: the characteristic function could not be inverted for the given parameters"
+            );
+        }
     }
     #[test]
     fn test_error_for_out_of_bounds_constant() {

@@ -13,7 +13,7 @@ We combine the work by \href{http://faculty.baruch.cuny.edu/lwu/papers/timechang
 
 \subsection{Practical Constraints}
 
-The stochastic clock (which can be interpreted as ``trading time'' as apposed to ``calendar time'') must be positive and increasing.  The work by Carr and Wu shows that one can generate a characteristic function that incorporates correlation between the stochastic clock and the underlying asset as long as the clock and the asset have similar Levy processes.  More precisely, correlation can only be induced if both the clock and the asset have either diffusion processes, finite activity processes, or infinite activity processes.  Since the stochastic clock must always be increasing, it is common to model the stochastic process as an integral of a function of the asset price.  For example, Heston's model can be interpreted as an asset following a Brownian Motion with a clock that follows an integrated Cox Ingersoll Ross (CIR) process, with the asset's Brownian Motion being correlated with the clock's Brownian Motion.  
+The stochastic clock (which can be interpreted as ``trading time'' as opposed to ``calendar time'') must be positive and increasing.  The work by Carr and Wu shows that one can generate a characteristic function that incorporates correlation between the stochastic clock and the underlying asset as long as the clock and the asset have similar Levy processes.  More precisely, correlation can only be induced if both the clock and the asset have either diffusion processes, finite activity processes, or infinite activity processes.  Since the stochastic clock must always be increasing, it is common to model the stochastic process as an integral of a function of the asset price.  For example, Heston's model can be interpreted as an asset following a Brownian Motion with a clock that follows an integrated Cox Ingersoll Ross (CIR) process, with the asset's Brownian Motion being correlated with the clock's Brownian Motion.  
 \\
 \\
 In a now classic paper, \href{http://www.ressources-actuarielles.net/EXT/ISFA/1226.nsf/0/306439500f660d9fc12574860059ce30/$FILE/338705.pdf}{Carr, Madan, Geman, and Yor (2003)} demonstrate that asset prices may not have a diffusion component and can be modeled as a pure jump process with infinite activity.  However, \href{http://citeseerx.ist.psu.edu/viewdoc/download?doi=10.1.1.199.2574&rep=rep1&type=pdf}{Wu and Huang (2004)} show that when accounting for the leverage effect, the diffusion component does have a significant impact.  This is due to the empirical fact that asset returns and asset volatility are correlated.  More recent research by \href{https://poseidon01.ssrn.com/delivery.php?ID=737027111000006077113070089110095064016020050037028066000080065074127006086092092026061120060015055036110006010126103066122080108059078076004070004065091125021108014077028121011029092117112080127092065007111098070065099086069122086067104098093017117&EXT=pdf&INDEX=TRUE}{Ballotta and Rayee (2018)} shows how to incorporate a correlation between pure-jump CGMY processes by using only the negative jumps to generate stochastic volatility that is correlated with the asset returns.
@@ -33,12 +33,12 @@ Where \(N(s)\) is a pure-jump process.  Following Carr and Wu, we set the parame
 We assume the log asset price is one of the following time-changed processes under the risk-neutral measure:
 
 \begin{enumerate}
-\item Heston: \(dS_\tau=rS_\tau dt+\sigma_1 S_\tau dW^1(\tau)\), \(\delta=0\), \(dW^1(t) dW^2(t) =\rho dt\)
+\item Heston: \(dS_\tau=rS_\tau d\tau+\sigma_1 S_\tau dW^1(\tau)\), \(\delta=0\), \(dW^1(t) dW^2(t) =\rho dt\)
 \item Time-changed Merton: \(dS_\tau=(r-\lambda \mathbb{E}[Z] v_t)S_\tau dt+\sigma_1 S_\tau dW(\tau)+S_\tau dN(\tau)\) where \(N(\cdot)\) is a Poisson process with Gaussian jumps \(Z\) and \(\delta=0\).
 \item Time-changed CGMY: \(dS_\tau=S_\tau \left(r-\mu_{cgmy}v_t \right)dt+\sigma_1 S_\tau dW(\tau)+S_\tau d\kappa(t)\) where \(\kappa(\cdot)\) is a CGMY process and \(\delta=0\).
-\item Self-exciting CGMY: \(dS_\tau=S_\tau \left(r-\sigma_2\mu_{cmy} v_t\right)dt+\sigma_2 S_\tau d\kappa(\tau)\) with \(\delta>0\), \(\eta=0\) and the pure-jump part of the time-changed process is the negative of the negative jump part of the CGMY process.
+\item Self-exciting CGMY: \(dS_\tau=S_\tau \left(r-\sigma_2\mu_{cmy} v_t\right)dt+\sigma_2 S_\tau d\kappa(\tau)\) with \(\delta>0\), \(\eta=0\) and the pure-jump part of the time-changed process is the negative of the negative jump part of the CGMY process.  This model requires \(Y<1\); see the implementation note below.
 \end{enumerate}
-Where \(\mu_{cgmy}=C \Gamma(1-Y)\left(M^{Y-1}-G^{Y-1}\right)\) and \(\mu_{cmy}= C\Gamma(1-Y)M^{Y-1}\).  Note that the self-exciting CGMY process is only possible since the CGMY distribution can be decomposed into positive and negative jumps. Note also that the change of measure between the real-world and risk-neutral measures is possible via an Esscher transform that remains a Levy process after transformation.   While in general there is no guarantee that this change will retain the dynamics of the process, for the processes considered here the Esscher transform keeps the same dynamics with different parameterization.     
+Where \(\mu_{cgmy}=C \Gamma(1-Y)\left(M^{Y-1}-G^{Y-1}\right)\) and \(\mu_{cmy}= C\Gamma(1-Y)M^{Y-1}\).  Note that \(\mu_{cgmy}\) and \(\mu_{cmy}\) are the first order (in \(\sigma_2\)) approximations of the exact risk neutral drift adjustment \(\psi_l(-i\sigma_2)\) defined in the next section; for \(\sigma_2=1\) (the parameterization exposed by the API, where the CGMY process enters with unit coefficient) the difference is material, and both the risk neutral dynamics below and the implementation use the exact \(\psi_l(-i\sigma_2)\).  Note that the self-exciting CGMY process is only possible since the CGMY distribution can be decomposed into positive and negative jumps. Note also that the change of measure between the real-world and risk-neutral measures is possible via an Esscher transform that remains a Levy process after transformation.   While in general there is no guarantee that this change will retain the dynamics of the process, for the processes considered here the Esscher transform keeps the same dynamics with different parameterization.     
 
 \subsection{Risk Neutral Log Asset Dynamics}
 
@@ -60,7 +60,7 @@ Under \(\mathbb{\hat{P}}\), \(v_s\) has the following dynamics:
 
 \[v_t=v_0+\int_0 ^ t a\left(1-\left(k-\frac{iu \rho \sigma_1 \eta}{a}\right)v_s\right)ds +\int_0^t \eta \sqrt{v_s} d\hat{W}^2_s - \delta \int_0^t d\hat{N}_s\]
 
-Where \(\hat{N}_t\) has log characteristic function \(\hat{\psi}(z)_N= \psi_{l,-}(z+\sigma_2 u)-\psi_{l, -}(\sigma_2 u) \) and \(\psi_{l,-}\) is the characteristic function of the negative jumps of \(N_t\).  For a CGMY process, \(\psi_{l, -}=C\Gamma(-Y)\left((M-iu)^Y-M^Y\right)\).  By Duffie, Pan, and Singleton (2000), such a characteristic function has a semi-analytical solution.  
+Where \(\hat{N}_t\) has log characteristic function \(\hat{\psi}(z)_N= \psi_{l,-}(z+\sigma_2 u)-\psi_{l, -}(\sigma_2 u) \) and \(\psi_{l,-}\) is the characteristic function of the negative jumps of \(N_t\).  For a CGMY process, \(\psi_{l, -}=C\Gamma(-Y)\left((G+iu)^Y-G^Y\right)\), the \(G\) term of \(\psi_l\), since \(G\) drives the left side of the asset distribution.  By Duffie, Pan, and Singleton (2000), such a characteristic function has a semi-analytical solution.  
 
 \subsection{ODE for Characteristic Function}
 
@@ -92,12 +92,12 @@ The process \(v_t\) under \(\mathbb{\hat{P}}\) has this same structure with the 
 
 \[K_0=a,\,K_1=-a\left(k-\frac{iu\rho\sigma_1\eta}{a}\right)\]
 \[H_0=0,\,H_1=\eta^2\]
-\[ \psi_N(v)=\psi_l(v+\sigma_2 u)-\psi_l(u\sigma_2)\]
+\[ \psi_N(v)=\psi_{l,-}(v+\sigma_2 u)-\psi_{l,-}(u\sigma_2)\]
 \[\rho_0=0,\, \rho_1=-\psi(u\sigma_2) \]
 \[c=0\]
 
 Substituting and simplifying yields the following ODEs:
-\[\beta'(t) = -\psi(u\sigma_2) +\left(a-\delta \mathbb{E}[N_t]/t-iu\rho\sigma_1\eta \right) \beta(t)-\frac{\beta^2(t)\eta^2}{2}+\psi_l(\sigma_2 u)- \psi_l(i\delta \beta(t)+\sigma_2 u) \]
+\[\beta'(t) = -\psi(u\sigma_2) +\left(a-\delta \mathbb{E}[N_t]/t-iu\rho\sigma_1\eta \right) \beta(t)-\frac{\beta^2(t)\eta^2}{2}+\psi_{l,-}(\sigma_2 u)- \psi_{l,-}(i\delta \beta(t)+\sigma_2 u) \]
 \[\alpha'(t) = - a \beta(t) \]
 
 with \(\beta(T)=0,\,\alpha(T)=0\).
@@ -127,16 +127,23 @@ Under \(\mathbb{\hat{P}}\), \(v_s\) has the following dynamics:
 
 Since \(\psi\) is deterministic, the characteristic function can be written as follows:
 
-\[\mathbb{E}[e^{ui X_t}]=g(-\psi(u), a, a-\sigma_v \rho u \sigma_1, \sigma_v, v_0)  \]
+\[\mathbb{E}[e^{ui X_t}]=g(-\psi(u), a, a-iu\rho\sigma_1\sigma_v, \sigma_v, v_0)  \]
 
 Where \(X_t=\mathrm{log}\left(\frac{S_t}{S_0}\right)-rt \), and \(g\) is the moment generating function of an integrated CIR process:
 
 \[g(x, a, \kappa, \sigma_v, v_0)=e^{-b(t)v_0-c(t)}\]
 Where 
 \[b(t)=2x\left(1-e^{-\delta t}\right)/\left(\delta+\kappa+(\delta-\kappa) e^{-\delta t}\right)\]
-\[c(t)=\left(\frac{a}{\sigma^2}\right)\left(2\mathrm{log}\left(1+(\kappa-\delta)\left(1-e^{-\delta t}\right)/2\delta \right) +\left(1-e^{-\delta t}\right)(\kappa-\delta)\right)\]
+\[c(t)=\left(\frac{a}{\sigma^2}\right)\left(2\mathrm{log}\left(1+(\kappa-\delta)\left(1-e^{-\delta t}\right)/2\delta \right) +\left(\delta-\kappa\right)t\right)\]
 \[\delta=\sqrt{\kappa^2+2x \sigma_v^2}\]
 
+
+\subsection{Implementation note: self-exciting CGMY}
+Model 4 has no closed form, so it is solved with the Duffie, Pan, and Singleton affine ODE in the \href{https://github.com/danielhstahl/cf_functions_rust}{cf\_functions} crate (\texttt{cgmyse\_time\_change\_cf}, a fourth order Runge-Kutta integration of the \(\alpha\) and \(\beta\) equations above).  Two requirements are worth stating explicitly, because they are easy to violate when a model is fitted rather than simulated:
+\begin{enumerate}
+\item The clock is driven by the negative jumps of the CGMY process, so each such jump of magnitude \(z\) moves the log price by \(-\sigma_2 z\) and moves \(v_t\) \emph{up} by \(\delta z\).  For that to be a stochastic clock, the driving jump part has to be a subordinator, which requires \(Y<1\); for \(Y\ge 1\) the negative jump part has infinite mean, \(\mu_{cmy}=C\Gamma(1-Y)G^{Y-1}\) diverges at \(Y=1\), and the closed form is only an analytic continuation of the transform rather than the transform of a self-exciting process.
+\item The clock's mean reversion rate must absorb the jumps it receives.  Writing the drift of \(v_t\) in affine form \(c_0+c_1 v_t\), we need \(c_0+c_1=0\) for the long run expectation of \(v_t\) to be one, that is \(ak=a+\delta\mathbb{E}[N_t]/t\).  A version of cf\_functions before 0.17 applied \(\delta\) twice and drove the clock with the positive (\(M\) side) jumps with the same sign as the asset's jump; that broke both requirements above (the clock's mean drifted below one and volatility rose on rallies instead of sell offs) while leaving the martingale property \(\mathbb{E}[S_t]=S_0 e^{rt}\) intact, since that property only uses \(\psi(1)=0\).  Both are corrected in cf\_functions 0.17, and \texttt{pricing\_maps} now pins the invariants \(\mathbb{E}[\tau_t]=t\) and the risk neutral martingale for this model.
+\end{enumerate}
 
 \section{Methodology for Option Pricing}
 

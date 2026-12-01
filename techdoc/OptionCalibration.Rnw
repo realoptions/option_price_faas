@@ -18,10 +18,10 @@ The code which runs the results shown below is available at the following Github
 Calibration has traditionally taken the following form:
 
 \[\min_\theta \sum_k w_k \left(C_k-C(k; \theta)\right)^2 \]
-Where \(w_k\) is a weight, \(\theta\) are the parameters describing the (risk-neutral) asset process, \(C_k\) is the observed option prices at log-strike \(k\), and \(C(k, \theta)\) is the modeled price.  Following \href{https://citeseerx.ist.psu.edu/viewdoc/download?doi=10.1.1.377.2222&rep=rep1&type=pdf}{Chen Bin}, we choose \(w_k=w=\frac{50}{\sum_i C_i^2)}\).
+Where \(w_k\) is a weight, \(\theta\) are the parameters describing the (risk-neutral) asset process, \(C_k\) is the observed option prices at log-strike \(k\), and \(C(k, \theta)\) is the modeled price.  Following \href{https://citeseerx.ist.psu.edu/viewdoc/download?doi=10.1.1.377.2222&rep=rep1&type=pdf}{Chen Bin}, we choose \(w_k=w=\frac{50}{\sum_i C_i^2}\).
 \\
 \\
-As mentioned in the introduction, this optimization problem is not trivial.  See \href{http://citeseerx.ist.psu.edu/viewdoc/download;jsessionid=E58EF2375731921D342B8965E1AA18C9?doi=10.1.1.155.662&rep=rep1&type=pdf}{Cont and Tankov (2006)} for details.  We use the Nelder-Mead algorithm and choose various starting parameters to find a global minimum.  This works well in practice, as the following optimization attests.  Code to generate these tables is \href{https://github.com/realoptions/option_price_faas/tree/master/src/bin/generate_docs.rs}{here}
+As mentioned in the introduction, this optimization problem is not trivial.  See \href{http://citeseerx.ist.psu.edu/viewdoc/download;jsessionid=E58EF2375731921D342B8965E1AA18C9?doi=10.1.1.155.662&rep=rep1&type=pdf}{Cont and Tankov (2006)} for details.  We use the Nelder-Mead algorithm and choose various starting parameters to find a global minimum.  This works well in practice, as the following optimization attests.  The inputs used to generate the tables below are the JSON files in this directory (\texttt{techdoc\_*\_actual.json} are the parameters used to simulate the market prices and \texttt{techdoc\_*.json} are the estimates).
 
 \subsection{Results}
 
@@ -74,6 +74,7 @@ estimates=fromJSON(readLines(paste0(base, 'techdoc_merton.json')))
 \end{table}
 
 \subsubsection{CGMY}
+The CGMY comparison below is the pure jump special case: the underlying has no diffusion component (\(\sigma=0\)) and no stochastic clock (\(v_0=1\), speed and \(\eta\) equal to zero), so it does not exercise the diffusion plus CGMY model described in the Option Calculation paper.
 
 <<echo=FALSE, message=FALSE, warning=FALSE, include=FALSE>>=
 actual=fromJSON(readLines(paste0(base, 'techdoc_cgmy_actual.json')))

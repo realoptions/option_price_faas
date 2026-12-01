@@ -10,6 +10,7 @@ pub enum ErrorType {
     NoExist(String),
     FunctionError(String),
     NoConvergence(),
+    NumericalError(String),
     ValueAtRiskError(String),
     JsonError(String),
     OptimizationError(String),
@@ -33,6 +34,9 @@ impl ParameterError {
                     format!("Function indicator {} does not exist.", parameter)
                 }
                 ErrorType::NoConvergence() => format!("Root does not exist for implied volatility"),
+                ErrorType::NumericalError(message) => {
+                    format!("Numerical inversion failed: {}", message)
+                }
                 ErrorType::ValueAtRiskError(message) => format!("{}", message),
                 ErrorType::JsonError(message) => format!("{}", message),
                 ErrorType::OptimizationError(message)=>format!("{}", message)
@@ -425,7 +429,7 @@ pub const CGMY_CONSTRAINTS: CGMYConstraints = CGMYConstraints {
         lower: -1.0,
         upper: 2.0,
         types: "float",
-        description: "Parameter Y from CGMY, characterizes fine structure of jumps",
+        description: "Parameter Y from CGMY, characterizes fine structure of jumps.  Must be strictly less than two: as Y approaches two the variance of the process explodes and prices can no longer be computed.",
     },
     sigma: &ConstraintsSchema {
         lower: 0.0,
@@ -482,33 +486,33 @@ pub const CGMYSE_CONSTRAINTS: CGMYSEConstraints = CGMYSEConstraints {
     },
     y: &ConstraintsSchema {
         lower: -1.0,
-        upper: 2.0,
+        upper: 1.0,
         types: "float",
-        description: "Parameter Y from CGMY, characterizes fine structure of jumps",
+        description: "Parameter Y from CGMY, characterizes fine structure of jumps.  Must be strictly less than one for the self-exciting model: the negative jumps that drive the time-change have to form a subordinator (an increasing clock).",
     },
     sigma: &ConstraintsSchema {
         lower: 0.0,
         upper: 1.0,
         types: "float",
-        description: "Volatility of CGMY process for asset",
+        description: "Scale of the CGMY process for the asset",
     },
     v0: &ConstraintsSchema {
         lower: 0.2,
         upper: 1.8,
         types: "float",
-        description: "Initial value of the time-change",
+        description: "Initial value of the time-change.  The long run mean of the time-change is one",
     },
     speed: &ConstraintsSchema {
         lower: 0.0,
         upper: 3.0,
         types: "float",
-        description: "Rate at which time-change diffusion reverts to mean",
+        description: "Rate at which the time-change reverts to mean",
     },
     eta_v: &ConstraintsSchema {
         lower: 0.0,
         upper: 3.0,
         types: "float",
-        description: "Volatility of vol",
+        description: "Size of each negative CGMY jump's contribution to the time-change (delta).  The self-exciting time-change has no diffusion component, so this is not a volatility.",
     },
 };
 
@@ -611,6 +615,13 @@ pub fn check_cgmyse_parameters<'a>(
     parameters: &CGMYSEParameters,
     constraints: &CGMYSEConstraints,
 ) -> Result<(), ParameterError> {
+    //the clock is driven by the negative jumps of the CGMY process, which only form an increasing
+    //subordinator for y strictly below one.  At y=1 the one sided exponent has a pole.
+    if parameters.y >= 1.0 {
+        return Err(ParameterError::new(&ErrorType::OutOfBounds(
+            "y".to_string(),
+        )));
+    }
     for ((param, name), constraint) in parameters.to_vector().iter().zip(constraints.to_vector()) {
         check_constraint(*param, &constraint, name)?;
     }
