@@ -2,7 +2,7 @@ name: release
 on:
   push:
     branches:
-      master
+      - master
 env:
   CLOUDSDK_CORE_DISABLE_PROMPTS: 1
   PROJECT_ID: finside #use this as source of truth instead of terraform.tfvars
@@ -13,7 +13,7 @@ env:
   SERVICE_AUTH_NAME: realoptions2-auth
 
 jobs:
-  release: 
+  release:
     permissions:
       contents: write # write is required for bump tag, read is required for workload identity
       id-token: write # write is required for workload identity
@@ -31,7 +31,7 @@ jobs:
     - name: Run tests stable
       run: |
         cargo test
-    
+
     # https://github.com/google-github-actions/auth?tab=readme-ov-file#workload-identity-federation-through-a-service-account
     - id: 'auth'
       uses: 'google-github-actions/auth@v2'
@@ -42,8 +42,13 @@ jobs:
     - uses: google-github-actions/setup-gcloud@v2.1.0
       with:
         version: '>= 363.0.0' # at least this version is required to work with workload identity
-    
-    - name: terraform setup
+
+    - name: Setup Terraform
+      uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: "1.9.0"
+
+    - name: terraform apply
       run: |
           cd terraform/setup
           terraform init
@@ -63,7 +68,7 @@ jobs:
         docker build . -f docker/option_price.Dockerfile --tag gcr.io/$PROJECT_ID/$SERVICE_AUTH_NAME:$GITHUB_SHA --build-arg BINARY=option_price_auth --build-arg MAJOR_VERSION=$MAJOR_VERSION
         docker push gcr.io/$PROJECT_ID/$SERVICE_AUTH_NAME:$GITHUB_SHA
 
-    - name: terraform 
+    - name: terraform
       run: |
         npx swagger-cli bundle -r -o ./docs/openapi_gcp.yml -t yaml ./docs/gcp_auth.yml
         cd terraform/app
@@ -94,7 +99,7 @@ jobs:
         npx swagger-cli validate ./docs/openapi_gcp.yml
         npx swagger-cli validate ./docs/openapi_rapidapi.yml
 
-    
+
 
     - name: Bump version and push tag
       uses: anothrNick/github-tag-action@1.67.0
@@ -112,7 +117,7 @@ jobs:
         files: |
           ./docs/*.yml
           ./techdoc/*.pdf
-      
+
     - name: provision rapid api
       run: |
         curl --request PUT \
@@ -130,5 +135,3 @@ jobs:
           -H "Authorization: token  ${{ secrets.ACCESS_TOKEN }}" \
           -d '{"event_type": "on-demand-test"}' \
           https://api.github.com/repos/realoptions/developer_site/dispatches
-
-    
