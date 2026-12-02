@@ -19,4 +19,15 @@ service.json
 nohup.out
 .metals
 .vscode
+*.lock.hcl.transcripts/
+.fathom/*
+!.fathom/reviews/
+!.fathom/ratchet.toml
+!.fathom/LAYOUT.md
+.fathom/**/*.tmp
+.fathom/**/*.sqlite3-*
+.pi/*
+mact.log
 *.lock.hcl
+.transcripts
+.Rproj.user

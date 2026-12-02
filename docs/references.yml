@@ -354,7 +354,7 @@ CGMYSEParameters:
       example: 5
     y:
       type: number
-      example: 1.2
+      example: 0.6
     speed:
       type: number
       example: 0.2

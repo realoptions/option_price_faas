@@ -387,8 +387,8 @@
     consumes:
     - application/json
     operationId: computeCGMYSEDensity
-    summary: Calculator for computing probability densities for CGMY process
-    description: Computes probability density for an extended CGMY process
+    summary: Calculator for computing probability densities for a self-exciting CGMY process
+    description: Computes probability density for an asset whose time-change is driven by its own negative jumps
     responses:
       '200':
         description: Density
@@ -616,8 +616,8 @@
     consumes:
     - application/json
     operationId: computeCGMYSEMetric
-    summary: Calculator for computing risk metrics for CGMY process
-    description: Computes value at risk and expected shortfall for extended CGMY
+    summary: Calculator for computing risk metrics for a self-exciting CGMY process
+    description: Computes value at risk and expected shortfall for a self-exciting CGMY
       process
     responses:
       '200':
