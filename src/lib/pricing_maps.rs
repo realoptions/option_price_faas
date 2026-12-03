@@ -91,7 +91,7 @@ fn get_cgmyse_cf(
     let cf_inst = cf_functions::cgmy::cgmyse_time_change_cf(
         maturity, rate, *c, *g, *m, *y, *sigma, *v0, *speed, *eta_v, num_steps,
     );
-    let vol = cf_functions::cgmy::cgmy_diffusion_vol(*sigma, *c, *g, *m, *y, maturity);
+    let vol = cgmyse_log_price_vol(*c, *g, *m, *y, *sigma, *v0, *speed, maturity);
     Ok((cf_inst, vol))
 }
 fn get_merton_cf(
@@ -138,6 +138,80 @@ pub(crate) fn get_max_strike(asset: f64, option_scale: f64, vol: f64) -> f64 {
     (option_scale * vol).exp() * asset
 }
 
+///Multiplier applied to the log distance of the requested strikes when they reach further out
+///than the model does, so that the extreme strike sits well inside the inversion domain.
+const STRIKE_DOMAIN_MARGIN: f64 = 2.0;
+///The step of the discrete "u" grid is pi over the width of the domain, so a degenerate model
+///(no jump activity and sigma = 0) or a single strike equal to the asset must not collapse it.
+const MIN_LOG_DOMAIN_HALF_WIDTH: f64 = 1e-3;
+
+///Upper end of the strike domain of the inversion.
+///
+///The inversion integrates over the log price domain [asset e^-hw, asset e^hw] where
+///hw = log(max_strike/asset), since the lower end is taken as min_strike = asset^2/max_strike.
+///The domain therefore has to cover both the region where the model has density, the
+///option_scale * vol term, and every requested strike, the second term: a strike outside the
+///domain is extrapolated and comes back negative or outside its no arbitrage bounds, while a
+///domain much wider than the model spends the discrete "u" points where the density is zero.
+pub(crate) fn get_domain_max_strike(
+    asset: f64,
+    option_scale: f64,
+    vol: f64,
+    strikes: &[f64],
+) -> f64 {
+    let model_half_width = option_scale * vol;
+    let strike_half_width = strikes
+        .iter()
+        .filter(|strike| **strike > 0.0)
+        .fold(0.0f64, |half_width, strike| {
+            half_width.max((strike / asset).ln().abs())
+        });
+    model_half_width
+        .max(STRIKE_DOMAIN_MARGIN * strike_half_width)
+        .max(MIN_LOG_DOMAIN_HALF_WIDTH)
+        .exp()
+        * asset
+}
+
+///Expectation of the accumulated clock E[tau_t] of the self-exciting model.
+///
+///The clock obeys dv = (speed - k_hat v) ds + eta_v z N with
+///k_hat = speed + eta_v int z mu(dz), hence d E[v_s]/ds = speed (1 - E[v_s]) and
+///E[v_s] = 1 + (v0 - 1) e^{-speed s}.  Without mean reversion the clock just runs at v0.
+fn expected_clock(v0: f64, speed: f64, maturity: f64) -> f64 {
+    if speed <= 0.0 {
+        v0 * maturity
+    } else {
+        maturity + (v0 - 1.0) * (1.0 - (-speed * maturity).exp()) / speed
+    }
+}
+
+///Standard deviation of the log price under the self-exciting model, which is the quantity the
+///truncation range of the inversion is built from.
+///
+///This is deliberately not cf_functions::cgmy::cgmy_diffusion_vol, which is the right answer for
+///the plain CGMY model (where sigma is the coefficient of a diffusion and the CGMY process enters
+///with unit coefficient) but not here: this model has no diffusion at all, sigma multiplies the
+///CGMY process (cgmy_log_risk_neutral_cf is called with sigma_1 = 0.0), so sigma scales the jump
+///term rather than adding a variance to it.  Adding sigma^2 inflates the range several fold
+///whenever g and m are large, 0.388 instead of 0.058 for c = 0.5, g = m = 10, y = 0.5 and
+///sigma = 0.35, which leaves the inversion too few discrete "u" points per standard deviation to
+///resolve strikes that are several standard deviations away.
+fn cgmyse_log_price_vol(
+    c: f64,
+    g: f64,
+    m: f64,
+    y: f64,
+    sigma: f64,
+    v0: f64,
+    speed: f64,
+    maturity: f64,
+) -> f64 {
+    //square root of the second moment of a unit CGMY process over one unit of clock
+    let jump_vol = cf_functions::cgmy::cgmy_diffusion_vol(0.0, c, g, m, y, 1.0);
+    sigma.abs() * jump_vol * expected_clock(v0, speed, maturity).max(0.0).sqrt()
+}
+
 ///Results are non-finite (nan or infinity) when the parameters make the truncated
 ///inversion range overflow, for example a CGMY y that is too close to two.
 ///Serializing those values would silently return nulls to the client.
@@ -182,28 +256,28 @@ pub fn get_option_results_as_json(
     let results = match cf_parameters {
         CFParameters::CGMY(cf_params) => {
             let (cf_inst, vol) = get_cgmy_cf(cf_params, maturity, rate)?;
-            let max_strike = get_max_strike(asset, option_scale, vol);
+            let max_strike = get_domain_max_strike(asset, option_scale, vol, strikes);
             get_option_results(
                 fn_choice, include_iv, num_u, asset, rate, maturity, &strikes, max_strike, &cf_inst,
             )
         }
         CFParameters::CGMYSE(cf_params) => {
             let (cf_inst, vol) = get_cgmyse_cf(cf_params, maturity, rate)?;
-            let max_strike = get_max_strike(asset, option_scale, vol);
+            let max_strike = get_domain_max_strike(asset, option_scale, vol, strikes);
             get_option_results(
                 fn_choice, include_iv, num_u, asset, rate, maturity, &strikes, max_strike, &cf_inst,
             )
         }
         CFParameters::Merton(cf_params) => {
             let (cf_inst, vol) = get_merton_cf(cf_params, maturity, rate)?;
-            let max_strike = get_max_strike(asset, option_scale, vol);
+            let max_strike = get_domain_max_strike(asset, option_scale, vol, strikes);
             get_option_results(
                 fn_choice, include_iv, num_u, asset, rate, maturity, &strikes, max_strike, &cf_inst,
             )
         }
         CFParameters::Heston(cf_params) => {
             let (cf_inst, vol) = get_heston_cf(cf_params, maturity, rate)?;
-            let max_strike = get_max_strike(asset, option_scale, vol);
+            let max_strike = get_domain_max_strike(asset, option_scale, vol, strikes);
             get_option_results(
                 fn_choice, include_iv, num_u, asset, rate, maturity, &strikes, max_strike, &cf_inst,
             )
@@ -964,7 +1038,10 @@ mod tests {
     fn test_cgmyse_is_martingale() {
         let parameters = cgmyse_clock(0.9, 0.1);
         let (t, rate) = (1.2, 0.1);
-        let mean = mean_of_log_return(&CFParameters::CGMYSE(parameters), 4.0, 256, t, rate);
+        //six spread units rather than four: the truncation is of the e^x weighted tail, and the
+        //truncation range is now measured in real standard deviations instead of the inflated
+        //ones that adding sigma^2 to the jump variance used to give
+        let mean = mean_of_log_return(&CFParameters::CGMYSE(parameters), 6.0, 256, t, rate);
         assert_abs_diff_eq!(mean, (rate * t).exp(), epsilon = 0.0001);
     }
     #[test]
@@ -1014,6 +1091,111 @@ mod tests {
                 prices(0.3, CALL_PRICE, &otm_calls)[index].value
                     < prices(0.0, CALL_PRICE, &otm_calls)[index].value
             );
+        }
+    }
+    #[test]
+    fn test_cgmyse_truncation_vol_is_the_spread_of_the_log_price() {
+        //sigma multiplies the CGMY process in this model, it is not a diffusion volatility, so
+        //the truncation range has to scale the jump term by sigma instead of adding sigma^2 to
+        //it the way cgmy_diffusion_vol does for the plain CGMY model
+        let (c, g, m, y, sigma, v0, speed, eta_v) = (0.5, 10.0, 10.0, 0.5, 0.35, 0.98, 0.5, 0.2);
+        let (t, rate) = (1.0, 0.04);
+        let vol = cgmyse_log_price_vol(c, g, m, y, sigma, v0, speed, t);
+        let diffusion_vol = cf_functions::cgmy::cgmy_diffusion_vol(sigma, c, g, m, y, t);
+        //the variance of the log return, read off the characteristic function itself
+        let cf = cf_functions::cgmy::cgmyse_time_change_cf(
+            t, rate, c, g, m, y, sigma, v0, speed, eta_v, 4096,
+        );
+        let h = 1e-4;
+        let log_cf = |u: f64| cf(&Complex::new(u, 0.0)).ln().re;
+        let variance = (log_cf(h) - 2.0 * log_cf(0.0) + log_cf(-h)) / (h * h);
+        assert_abs_diff_eq!(variance.sqrt(), vol, epsilon = 0.0001);
+        //the old expression was over six times too wide for these parameters
+        assert!(diffusion_vol > 5.0 * vol);
+    }
+    #[test]
+    fn test_expected_clock() {
+        //E[v_s] = 1 + (v0 - 1)e^{-speed s} so E[tau_t] = t + (v0 - 1)(1 - e^{-speed t})/speed,
+        //and without mean reversion the clock just runs at v0
+        assert_abs_diff_eq!(expected_clock(1.0, 0.5, 1.0), 1.0, epsilon = 1e-12);
+        assert_abs_diff_eq!(expected_clock(0.5, 0.0, 2.0), 1.0, epsilon = 1e-12);
+        assert_abs_diff_eq!(
+            expected_clock(0.9, 0.5, 1.0),
+            1.0 - 0.1 * (1.0 - (-0.5f64).exp()) / 0.5,
+            epsilon = 1e-12
+        );
+        //continuous at speed = 0
+        assert_abs_diff_eq!(
+            expected_clock(0.7, 1e-9, 1.5),
+            expected_clock(0.7, 0.0, 1.5),
+            epsilon = 1e-6
+        );
+    }
+    #[test]
+    fn test_inversion_domain_covers_the_requested_strikes() {
+        //a strike outside the symmetric log domain of the inversion is extrapolated and comes
+        //back outside its no arbitrage bounds, so the domain follows the strikes when they reach
+        //further out than the model does
+        let asset = 50.0;
+        let strikes = vec![25.0, 75.0];
+        let max_strike = get_domain_max_strike(asset, 10.0, 0.058, &strikes);
+        assert!(max_strike > 2.0 * 75.0);
+        assert!(asset * asset / max_strike < 13.0);
+        //an ordinary smile, where the model range dominates, is left alone
+        assert_abs_diff_eq!(
+            get_domain_max_strike(asset, 10.0, 0.3, &strikes),
+            get_max_strike(asset, 10.0, 0.3),
+            epsilon = 1e-9
+        );
+        //the domain never collapses, which would make the u grid spacing infinite
+        assert!(get_domain_max_strike(asset, 10.0, 0.0, &[asset]) > asset);
+    }
+    #[test]
+    fn test_cgmyse_far_out_of_money_strikes_have_an_implied_volatility() {
+        //the strikes below reach about thirteen standard deviations of a model whose log price
+        //only moves six percent a year, so the prices sit on their no arbitrage bounds and used
+        //to come back a hair outside them, which black scholes cannot invert
+        let parameters = CFParameters::CGMYSE(CGMYSEParameters {
+            c: 0.5,
+            g: 10.0,
+            m: 10.0,
+            y: 0.5,
+            sigma: 0.35,
+            v0: 0.98,
+            speed: 0.5,
+            eta_v: 0.2,
+        });
+        let strikes = vec![
+            25.0,
+            30.555555555555557,
+            36.111111111111114,
+            41.666666666666664,
+            47.22222222222222,
+            52.77777777777778,
+            58.33333333333333,
+            63.888888888888886,
+            69.44444444444444,
+            75.0,
+        ];
+        for indicator in [CALL_PRICE, PUT_PRICE].iter() {
+            let results = get_option_results_as_json(
+                *indicator,
+                true,
+                &parameters,
+                10.0,
+                256,
+                50.0,
+                1.0,
+                0.04,
+                &strikes,
+            )
+            .unwrap();
+            assert_eq!(results.len(), strikes.len());
+            for element in results.iter() {
+                assert!(element.value.is_finite());
+                let implied_volatility = element.iv.expect("implied volatility should exist");
+                assert!(implied_volatility > 0.0 && implied_volatility.is_finite());
+            }
         }
     }
     #[test]
